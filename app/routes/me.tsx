@@ -2,7 +2,7 @@ import { useFetcher, useLoaderData } from "react-router";
 import type { Route } from "./+types/me";
 import { Avatar, ErrorNote, LogoutButton } from "../components/ui";
 import { PendingButton } from "../components/pending";
-import { db, formAction, memberOr, requireMember, sid } from "../lib/http.server";
+import { db, formAction, memberOr, requireMember, session } from "../lib/http.server";
 import { AppError, recordSteps, renameSelf } from "../lib/service";
 import { LogSteps } from "../components/manual-steps";
 import { ManualHistory } from "../components/manual-history";
@@ -14,18 +14,18 @@ import { linkStompers, unlinkStompers, syncStompers } from "../lib/stompers.serv
 import { rateLimit } from "../lib/http.server";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const result = await loadMe(db(), sid(request));
+  const result = await loadMe(db(), session(request));
   memberOr(request, result.auth);
   return result.page!;
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const { user } = await requireMember(request);
+  const { user, group } = await requireMember(request);
   const f = await request.formData();
   return formAction(async () => {
     if (f.get("intent") === "manual") {
       const value = String(f.get("steps") ?? "").trim();
-      await recordSteps(db(), { actor: user, userId: user.id, date: String(f.get("date") ?? ""), steps: value ? Number(value) : NaN, source: "manual" });
+      await recordSteps(db(), { actor: user, groupId: group.id, userId: user.id, date: String(f.get("date") ?? ""), steps: value ? Number(value) : NaN, source: "manual" });
       return { ok: true };
     }
     if (f.get("intent") === "avatar-upload") {

@@ -7,6 +7,7 @@ import { runAuthed, type Authed, type Ctx } from "./pages";
 import { requestDb } from "./request-db.server";
 
 export const SESSION_COOKIE = "st_session";
+export const ROOM_COOKIE = "st_room";
 
 export function db() {
   return requestDb.getStore()?.db ?? d1Db(env.DB);
@@ -22,6 +23,13 @@ export function getCookie(request: Request, name: string) {
 }
 
 export const sid = (request: Request) => getCookie(request, SESSION_COOKIE);
+/** Session plus the picked room. The room is only a preference: pages fall back to the earliest room you're in. */
+export const session = (request: Request) => ({ sid: sid(request), room: getCookie(request, ROOM_COOKIE) });
+
+export function roomCookie(request: Request, roomId: string) {
+  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  return `${ROOM_COOKIE}=${encodeURIComponent(roomId)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 365}${secure}`;
+}
 
 export function sessionCookie(request: Request, sid: string | null) {
   const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
@@ -43,7 +51,7 @@ export function memberOr(request: Request, a: Authed): Ctx {
 
 /** Actions also resolve session + membership in one DB call, not two chained reads. */
 export async function requireMember(request: Request) {
-  return memberOr(request, await runAuthed(db(), sid(request), Date.now()));
+  return memberOr(request, await runAuthed(db(), session(request), Date.now()));
 }
 
 /** Turn AppErrors into form errors; rethrow everything else. */

@@ -4,7 +4,7 @@ import { OfflineBar } from "../components/offline-bar";
 import { FreshnessLine } from "../components/refresh";
 
 // Each page returns shell data from its own DB read. No duplicate layout lookup.
-type ShellData = { user: { id: string; name: string }; groupName: string; isAdmin: boolean; myAvatar: number | null };
+type ShellData = { user: { id: string; name: string }; groupId: string; groupName: string; isAdmin: boolean; myAvatar: number | null; rooms: { id: string; name: string }[] };
 
 export default function AppLayout() {
   const shell = useMatches()
@@ -12,7 +12,7 @@ export default function AppLayout() {
     .find(Boolean);
   if (!shell) return <Outlet />;
   return (
-    <Shell user={shell.user} groupName={shell.groupName} isAdmin={shell.isAdmin} myAvatar={shell.myAvatar}>
+    <Shell user={shell.user} groupId={shell.groupId} groupName={shell.groupName} rooms={shell.rooms} isAdmin={shell.isAdmin} myAvatar={shell.myAvatar}>
       <OfflineBar />
       <FreshnessLine />
       <Outlet />

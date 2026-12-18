@@ -3,7 +3,7 @@ import type { Route } from "./+types/group";
 import { Avatar, ErrorNote, Notice } from "../components/ui";
 import { PendingButton } from "../components/pending";
 import { ManualHistory } from "../components/manual-history";
-import { db, formAction, memberOr, origin, rateLimit, requireMember, sid } from "../lib/http.server";
+import { db, formAction, memberOr, origin, rateLimit, requireMember, session } from "../lib/http.server";
 import { createInvite, recordSteps, removeMember, revokeInvite, updateGroup } from "../lib/service";
 import { inviteEmail, sendMail } from "../lib/mail.server";
 import { env } from "cloudflare:workers";
@@ -12,7 +12,7 @@ import { syncStompers } from "../lib/stompers.server";
 import { loadGroupAdmin } from "../lib/pages";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const result = await loadGroupAdmin(db(), sid(request));
+  const result = await loadGroupAdmin(db(), session(request));
   const ctx = memberOr(request, result.auth);
   if (ctx.role !== "admin") throw redirect("/");
   return result.page!;
@@ -26,6 +26,7 @@ export async function action({ request }: Route.ActionArgs) {
     if (intent === "correct") {
       const r = await recordSteps(db(), {
         actor: user,
+        groupId: group.id,
         userId: String(f.get("userId")),
         date: String(f.get("date")),
         steps: Number(f.get("steps")),
@@ -65,6 +66,7 @@ export default function GroupPage() {
   const settings = useFetcher<typeof action>();
   const correct = useFetcher<typeof action>();
   const poll = useFetcher<typeof action>();
+  const room = useFetcher<{ error: string }>();
   const polled = poll.data && "polled" in poll.data ? poll.data.polled : null;
   const failedNames = polled?.filter((r) => !r.ok).map((r) => members.find((m) => m.id === r.userId)?.name ?? "Unknown");
   const invited = inv.data && "invited" in inv.data ? inv.data : null;
@@ -145,6 +147,18 @@ export default function GroupPage() {
       </section>
 
       <ManualHistory entries={manualHistory} timezone={group.timezone} showNames />
+
+      <section className="card p-5 rise">
+        <h2 className="font-display text-lg font-bold">New room</h2>
+        <p className="mt-1 text-sm text-muted">A separate pot with its own members, rules and ledger. Everyone's steps are shared across rooms. You'll be its admin and land on its settings to invite people.</p>
+        <room.Form method="post" action="/rooms" className="mt-4 flex gap-2">
+          <input type="hidden" name="intent" value="create" />
+          <input type="hidden" name="timezone" value={group.timezone} />
+          <input name="name" required maxLength={40} placeholder="Room name" aria-label="Room name" className="input" />
+          <PendingButton className="btn-primary shrink-0" busy={room.state !== "idle"} pendingLabel="Creating…">Create</PendingButton>
+        </room.Form>
+        <ErrorNote error={room.data?.error ?? null} />
+      </section>
 
       <section className="card p-5 rise">
         <h2 className="font-display text-lg font-bold">Rules</h2>

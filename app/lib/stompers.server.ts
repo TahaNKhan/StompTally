@@ -137,9 +137,11 @@ export type SyncScope = { userId?: string; groupId?: string };
 
 export async function syncStompers(db: Db, now = Date.now(), read = readStompers, scope: SyncScope = {}) {
   const filters = [scope.userId && ["a.user_id=?", scope.userId], scope.groupId && ["g.id=?", scope.groupId]].filter(Boolean) as [string, string][];
-  const accounts = await db.all<Account>(`SELECT a.*,g.timezone,g.start_date,m.joined_date FROM stompers_accounts a
+  // One pull per person even when they're in several rooms. SQLite takes the bare columns from the MIN() row: their earliest room.
+  // shortcut: that room's timezone decides "today" for the pull, upgrade if rooms in different timezones share members.
+  const accounts = await db.all<Account>(`SELECT a.*,g.timezone,g.start_date,MIN(m.joined_date) AS joined_date FROM stompers_accounts a
     JOIN memberships m ON m.user_id=a.user_id AND m.left_date IS NULL JOIN groups g ON g.id=m.group_id
-    ${filters.length ? `WHERE ${filters.map(([sql]) => sql).join(" AND ")}` : ""}`, ...filters.map(([, value]) => value));
+    ${filters.length ? `WHERE ${filters.map(([sql]) => sql).join(" AND ")}` : ""} GROUP BY a.user_id`, ...filters.map(([, value]) => value));
   const results = [];
   // Two users at a time bounds concurrent fetches and keeps individual failures isolated.
   for (let i = 0; i < accounts.length; i += 2) results.push(...await Promise.all(accounts.slice(i, i + 2).map(a => syncAccount(db, a, now, read))));

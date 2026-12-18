@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Db } from "./db";
 import { FAILURE_ALERT_THRESHOLD, findFailureAlerts, gameSample, linkStompers, readStompers, runStompersSchedule, syncStompers, unlinkStompers, type ApiRead } from "./stompers.server";
-import { AppError, bootstrap, createSession, finalizeDue, getMembership, recordSteps } from "./service";
+import { AppError, bootstrap, createRoom, createSession, finalizeDue, getMembership, recordSteps } from "./service";
 import { loadMe, loadToday } from "./pages";
 import { computeDay } from "./rules";
 
@@ -97,6 +97,11 @@ describe("Stompers links and imports", () => {
     expect(await f.db.first("SELECT * FROM day_results")).toBeNull();
     expect(await f.db.first("SELECT last_error FROM stompers_accounts")).toMatchObject({ last_error: expect.stringContaining("Read failed") });
   });
+  it("pulls once per person even when they're in several rooms", async () => {
+    const f = await ready();
+    await createRoom(f.db, f.user, { name: "Lunch pot", timezone: TZ }, NOW);
+    expect(await syncStompers(f.db, NOW, f.read)).toHaveLength(1);
+  });
   it("does not create a zero entry or penalty when the first pull fails", async () => {
     const f = await ready();
     await runStompersSchedule(f.db, NEXT, async () => { throw new AppError(502, "Read failed"); });
@@ -120,7 +125,7 @@ describe("Stompers links and imports", () => {
   });
   it("preserves admin scores while updating the two API counts", async () => {
     const f = await ready();
-    await recordSteps(f.db, { actor: f.user, userId: f.user.id, date: "2026-10-17", steps: 12000, source: "admin" }, NOW);
+    await recordSteps(f.db, { actor: f.user, groupId: (await getMembership(f.db, f.user.id))!.group.id, userId: f.user.id, date: "2026-10-17", steps: 12000, source: "admin" }, NOW);
     await syncStompers(f.db, NOW, f.read);
     expect(await f.db.first("SELECT steps,raw_steps,game_steps,source FROM step_entries")).toMatchObject({ steps: 12000, raw_steps: 837, game_steps: 1578.5, source: "admin" });
     expect(await finalizeDue(f.db, NEXT)).toHaveLength(1);
@@ -128,8 +133,8 @@ describe("Stompers links and imports", () => {
   it("keeps each manual save and audits the prior score and API snapshot", async () => {
     const f = await ready();
     await syncStompers(f.db, NOW, f.read);
-    await recordSteps(f.db, { actor: f.user, userId: f.user.id, date: "2026-10-17", steps: 9000, source: "manual" }, NOW + 1);
-    await recordSteps(f.db, { actor: f.user, userId: f.user.id, date: "2026-10-17", steps: 11000, source: "manual" }, NOW + 2);
+    await recordSteps(f.db, { actor: f.user, groupId: (await getMembership(f.db, f.user.id))!.group.id, userId: f.user.id, date: "2026-10-17", steps: 9000, source: "manual" }, NOW + 1);
+    await recordSteps(f.db, { actor: f.user, groupId: (await getMembership(f.db, f.user.id))!.group.id, userId: f.user.id, date: "2026-10-17", steps: 11000, source: "manual" }, NOW + 2);
     const rows = await f.db.all("SELECT * FROM manual_step_entries ORDER BY id");
     expect(rows).toMatchObject([
       { user_id: f.user.id, actor_id: f.user.id, previous_steps: 1578.5, previous_source: "stompers", steps: 9000, raw_steps: 837, game_steps: 1578.5, created_at: NOW + 1 },
@@ -150,7 +155,7 @@ describe("Stompers links and imports", () => {
   });
   it("does not create manual history or audits for invalid or locked saves", async () => {
     const f = await ready();
-    const input = { actor: f.user, userId: f.user.id, date: "2026-10-17", steps: -1, source: "manual" as const };
+    const input = { actor: f.user, groupId: (await getMembership(f.db, f.user.id))!.group.id, userId: f.user.id, date: "2026-10-17", steps: -1, source: "manual" as const };
     await expect(recordSteps(f.db, input, NOW)).rejects.toThrow(/whole number/);
     const membership = (await getMembership(f.db, f.user.id))!;
     await f.db.run("INSERT INTO day_results VALUES (?,? ,0,'[]','no_loser',?)", membership.group.id, input.date, NEXT);

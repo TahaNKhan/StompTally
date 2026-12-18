@@ -1,5 +1,5 @@
 // Shared UI bits.
-import { Form, Link, NavLink, useNavigation } from "react-router";
+import { Form, Link, NavLink, useFetcher, useNavigation } from "react-router";
 import { PendingButton } from "./pending";
 import { InstallBanner } from "./install-banner";
 
@@ -52,7 +52,9 @@ export function timeAgo(ts: number | null, now = Date.now()) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-export function Shell({ children, user, groupName, isAdmin, myAvatar }: { children: React.ReactNode; user: { id: string; name: string }; groupName: string; isAdmin: boolean; myAvatar?: number | null }) {
+type RoomLink = { id: string; name: string };
+
+export function Shell({ children, user, groupId, groupName, rooms = [], isAdmin, myAvatar }: { children: React.ReactNode; user: { id: string; name: string }; groupId?: string; groupName: string; rooms?: RoomLink[]; isAdmin: boolean; myAvatar?: number | null }) {
   const tabs = [
     { to: "/", label: "Today", icon: "🔥", end: true },
     { to: "/month", label: "Month", icon: "📅" },
@@ -62,13 +64,13 @@ export function Shell({ children, user, groupName, isAdmin, myAvatar }: { childr
   return (
     <div className="page-top mx-auto min-h-dvh max-w-2xl px-4 pb-28">
       <header className="flex items-center justify-between py-3">
-        <Link to="/" className="flex items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-lime text-lg">👟</span>
+        <div className="flex items-center gap-2.5">
+          <Link to="/" className="grid h-9 w-9 place-items-center rounded-xl bg-lime text-lg" aria-label="Today">👟</Link>
           <div className="leading-tight">
-            <div className="font-display text-[17px] font-bold tracking-tight">Stomp Tally</div>
-            <div className="text-xs text-muted">{groupName}</div>
+            <Link to="/" className="block font-display text-[17px] font-bold tracking-tight">Stomp Tally</Link>
+            {rooms.length > 1 ? <RoomSwitcher key={groupId} current={groupId} name={groupName} rooms={rooms} /> : <div className="text-xs text-muted">{groupName}</div>}
           </div>
-        </Link>
+        </div>
         <div className="flex items-center gap-2">
           {isAdmin && (
             <NavLink to="/group" className={({ isActive }) => `btn-ghost !px-3 !py-2 ${isActive ? "!border-lime/50 text-lime" : ""}`}>
@@ -98,6 +100,25 @@ export function Shell({ children, user, groupName, isAdmin, myAvatar }: { childr
         </div>
       </nav>
     </div>
+  );
+}
+
+function RoomSwitcher({ current, name, rooms }: { current?: string; name: string; rooms: RoomLink[] }) {
+  const f = useFetcher();
+  return (
+    <details className="relative">
+      <summary className="cursor-pointer list-none text-xs text-muted hover:text-soft">{name} ▾</summary>
+      <div className="absolute left-0 z-30 mt-1 min-w-44 rounded-xl border border-line bg-ink p-1 shadow-lg">
+        {rooms.map((r) => (
+          <f.Form key={r.id} method="post" action="/rooms">
+            <input type="hidden" name="roomId" value={r.id} />
+            <button className={`block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-field ${r.id === current ? "text-lime" : ""}`} aria-current={r.id === current}>
+              {r.name}
+            </button>
+          </f.Form>
+        ))}
+      </div>
+    </details>
   );
 }
 

@@ -110,14 +110,16 @@ export async function destroySession(db: Db, sid: string) {
 
 // ───────────────────────────── groups / membership ─────────────────────────────
 
-export async function getMembership(db: Db, userId: string) {
-  // One group per user for now (5 friends). Returns their active group.
+/** The user's active membership in `groupId`, or (without one) their earliest room. */
+export async function getMembership(db: Db, userId: string, groupId: string | null = null) {
   const row = await db.first<Membership & Group>(
     `SELECT m.group_id, m.user_id, m.role, m.joined_date, m.left_date,
             g.id, g.name, g.timezone, g.threshold_steps, g.penalty_cents, g.skips_per_month, g.start_date
      FROM memberships m JOIN groups g ON g.id = m.group_id
-     WHERE m.user_id = ? AND m.left_date IS NULL ORDER BY m.joined_date LIMIT 1`,
+     WHERE m.user_id = ? AND m.left_date IS NULL AND (? IS NULL OR m.group_id = ?) ORDER BY m.joined_date LIMIT 1`,
     userId,
+    groupId,
+    groupId,
   );
   if (!row) return null;
   const group: Group = {
@@ -138,6 +140,27 @@ export async function listMembers(db: Db, groupId: string) {
      FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY m.joined_date, u.name`,
     groupId,
   );
+}
+
+/** A new room (its own pot and rules). Only someone who already admins a room can start one. */
+export async function createRoom(db: Db, actor: User, input: { name: string; timezone: string }, now = Date.now()) {
+  const admin = await db.first("SELECT 1 FROM memberships WHERE user_id = ? AND role = 'admin' AND left_date IS NULL", actor.id);
+  if (!admin) throw new AppError(403, "Admins only");
+  const name = input.name.trim().slice(0, 40);
+  if (!name) throw new AppError(400, "Name required");
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: input.timezone });
+  } catch {
+    throw new AppError(400, "Unknown timezone");
+  }
+  const groupId = newId();
+  const today = localDate(new Date(now), input.timezone);
+  await db.batch([
+    stmt("INSERT INTO groups (id, name, timezone, start_date, created_at) VALUES (?, ?, ?, ?, ?)", groupId, name, input.timezone, today, now),
+    stmt("INSERT INTO memberships (group_id, user_id, role, joined_date) VALUES (?, ?, 'admin', ?)", groupId, actor.id, today),
+    audit(groupId, actor.id, "room.create", { name }, now),
+  ]);
+  return { groupId };
 }
 
 export async function updateGroup(db: Db, actor: User, groupId: string, patch: Partial<Pick<Group, "name" | "timezone" | "threshold_steps" | "penalty_cents" | "skips_per_month">>, now = Date.now()) {
@@ -278,16 +301,23 @@ async function isFinalized(db: Db, groupId: string, date: string) {
  */
 export async function recordSteps(
   db: Db,
-  input: { actor: User; userId: string; date: string; steps: number; source: "manual" | "admin" },
+  input: { actor: User; groupId: string; userId: string; date: string; steps: number; source: "manual" | "admin" },
   now = Date.now(),
 ) {
-  const m = await getMembership(db, input.userId);
-  if (!m) throw new AppError(403, "Not in a group");
+  const m = await getMembership(db, input.userId, input.groupId);
+  if (!m) throw new AppError(403, "Not in this room");
   const { group } = m;
   if (!isDate(input.date)) throw new AppError(400, "date must be YYYY-MM-DD");
   if (!Number.isInteger(input.steps) || input.steps < 0 || input.steps > MAX_STEPS) throw new AppError(400, `Steps must be a whole number from 0 to ${MAX_STEPS.toLocaleString("en-US")}`);
   const today = localDate(new Date(now), group.timezone);
-  const finalized = await isFinalized(db, group.id, input.date);
+  // Steps are one score per person, shared by every room they're in, so a day locked in any room is frozen.
+  const lockedRooms = await db.all<Group>(
+    `SELECT g.* FROM day_results r JOIN groups g ON g.id = r.group_id
+     JOIN memberships m ON m.group_id = r.group_id AND m.user_id = ? AND m.left_date IS NULL WHERE r.date = ?`,
+    input.userId,
+    input.date,
+  );
+  const finalized = lockedRooms.length > 0;
 
   if (input.source === "admin") {
     await requireAdmin(db, input.actor.id, group.id);
@@ -323,15 +353,15 @@ export async function recordSteps(
     ...(input.source === "admin" ? [audit(group.id, input.actor.id, "steps.admin_set", { userId: input.userId, date: input.date, steps: input.steps }, now)] : []),
   ]);
 
-  if (finalized) await finalizeDay(db, group, input.date, now, { force: true });
+  for (const g of lockedRooms) await finalizeDay(db, g, input.date, now, { force: true });
   return { date: input.date, steps: input.steps };
 }
 
 // ───────────────────────────── skips ─────────────────────────────
 
-export async function claimSkip(db: Db, user: User, date: string, now = Date.now()) {
-  const m = await getMembership(db, user.id);
-  if (!m) throw new AppError(403, "Not in a group");
+export async function claimSkip(db: Db, user: User, groupId: string, date: string, now = Date.now()) {
+  const m = await getMembership(db, user.id, groupId);
+  if (!m) throw new AppError(403, "Not in this room");
   const { group } = m;
   if (!isDate(date)) throw new AppError(400, "Bad date");
   if (!canChangeSkip(date, new Date(now), group.timezone)) throw new AppError(409, "Skips close at midnight. You can only skip today.");
@@ -357,9 +387,9 @@ async function refinalizeIfLocked(db: Db, group: Group, date: string, now: numbe
   if (await isFinalized(db, group.id, date)) await finalizeDay(db, group, date, now, { force: true });
 }
 
-export async function cancelSkip(db: Db, user: User, date: string, now = Date.now()) {
-  const m = await getMembership(db, user.id);
-  if (!m) throw new AppError(403, "Not in a group");
+export async function cancelSkip(db: Db, user: User, groupId: string, date: string, now = Date.now()) {
+  const m = await getMembership(db, user.id, groupId);
+  if (!m) throw new AppError(403, "Not in this room");
   if (!isDate(date)) throw new AppError(400, "Bad date");
   if (!canChangeSkip(date, new Date(now), m.group.timezone)) throw new AppError(409, "Skips close at midnight. That day is final.");
   // Until midnight a used ('consumed') skip can be undone too; the lock is recomputed below.

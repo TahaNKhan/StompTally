@@ -144,6 +144,23 @@ describe("page data", () => {
     expect((await loadGroupAdmin(f.db, "member", NOW)).page!.manualHistory).toEqual([]);
     expect((await loadMe(f.db, "expired", NOW)).page).toBeNull();
   });
+  it("the room cookie picks the room; a room you're not in falls back to your first", async () => {
+    const f = await ready();
+    f.sql.exec("INSERT INTO groups (id,name,timezone,start_date,created_at) VALUES ('g2','Lunch pot','America/Los_Angeles','2026-10-01',1)");
+    f.sql.exec("INSERT INTO memberships VALUES ('g2','u','member','2026-10-15',NULL)");
+    const first = (await loadToday(f.db, "valid", NOW)).page!;
+    expect(first.shell.groupName).toBe("Crew");
+    expect(first.shell.rooms).toEqual([{ id: "g", name: "Crew" }, { id: "g2", name: "Lunch pot" }]);
+    f.reset();
+    const picked = (await loadToday(f.db, { sid: "valid", room: "g2" }, NOW)).page!;
+    expect(f.hops()).toBe(1);
+    expect(picked.shell).toMatchObject({ groupId: "g2", groupName: "Lunch pot", isAdmin: false });
+    expect(picked.pot).toBe(0);
+    expect(picked.today.rows.map((r) => r.userId)).toEqual(["u"]);
+    const month = (await loadMonth(f.db, { sid: "valid", room: "g2" }, "2026-10", NOW)).page!;
+    expect(month.settlement).toBeNull();
+    expect((await loadToday(f.db, { sid: "valid", room: "other" }, NOW)).page!.shell.groupId).toBe("g");
+  });
   it("invite preview + session in one DB call", async () => {
     const f = await ready();
     f.sql.prepare("INSERT INTO invites VALUES (?,?,?,?,?,?,NULL,NULL,?)").run("i", "g", "v@example.com", await sha256("inv"), "u", NOW+60_000, NOW);

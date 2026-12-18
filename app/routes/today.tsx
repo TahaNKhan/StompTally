@@ -6,26 +6,26 @@ import { Countdown } from "../components/countdown";
 import type { Route } from "./+types/today";
 import { Avatar, ErrorNote, fmtSteps, money, Notice, timeAgo } from "../components/ui";
 import { PendingButton } from "../components/pending";
-import { db, formAction, memberOr, requireMember, sid } from "../lib/http.server";
+import { db, formAction, memberOr, requireMember, session } from "../lib/http.server";
 import { AppError, cancelSkip, claimSkip } from "../lib/service";
 import { formatDay, LOCK_TIME_LABEL } from "../lib/dates";
 import { loadToday } from "../lib/pages";
 import { describeSync } from "../lib/views";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const result = await loadToday(db(), sid(request));
+  const result = await loadToday(db(), session(request));
   memberOr(request, result.auth);
   return result.page!;
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const { user } = await requireMember(request);
+  const { user, group } = await requireMember(request);
   const f = await request.formData();
   const intent = String(f.get("intent"));
   const date = String(f.get("date"));
   return formAction(async () => {
-    if (intent === "skip") await claimSkip(db(), user, date);
-    else if (intent === "unskip") await cancelSkip(db(), user, date);
+    if (intent === "skip") await claimSkip(db(), user, group.id, date);
+    else if (intent === "unskip") await cancelSkip(db(), user, group.id, date);
     else throw new AppError(400, "Unknown action. Log manual steps on Me.");
     return { ok: true };
   });

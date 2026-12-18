@@ -2,7 +2,7 @@ import { Form, redirect, useActionData, useLoaderData, useNavigation } from "rea
 import type { Route } from "./+types/invite";
 import { AuthCard, ErrorNote } from "../components/ui";
 import { PendingButton } from "../components/pending";
-import { db, formAction, origin, rateLimit, sid } from "../lib/http.server";
+import { db, formAction, origin, rateLimit, roomCookie, sid } from "../lib/http.server";
 import { loadInvitePage } from "../lib/pages";
 import { AppError, completeInvite, previewInvite, startInviteAcceptance } from "../lib/service";
 import { confirmInviteEmail, sendMail } from "../lib/mail.server";
@@ -14,8 +14,8 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     const inv = { email: raw.email, groupName: raw.group_name, inviter: raw.inviter };
     // Returning from the confirm email with a matching session: finish joining.
     if (user && user.email === inv.email) {
-      await completeInvite(db(), user, params.token);
-      throw redirect("/?joined=1");
+      const { groupId } = await completeInvite(db(), user, params.token);
+      throw redirect("/?joined=1", { headers: { "Set-Cookie": roomCookie(request, groupId) } });
     }
     return { invite: inv, error: null as string | null, signedInAs: user?.email ?? null };
   } catch (e) {

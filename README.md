@@ -32,6 +32,7 @@ All data below is invented. Regenerate with `node scripts/screenshots.mjs`.
 - Each person logs their own steps for today, or yesterday until it locks. The Stompers game window ends at **9:00 PM** (group timezone), and each day locks at **9:15 PM**: steps freeze and the result is set, then only an admin can correct them. The 15-minute gap is so the last walk of the day still lands.
 - **Skips:** 3 per person per calendar month, claimed manually by **midnight**, even after the 9:15 PM lock; a late skip recomputes that day. A skip is only used up if it actually saves you from paying. Otherwise it's released. A used skip never moves the penalty to someone else.
 - An admin can correct any past day. Correcting a locked day recomputes it.
+- **Rooms:** each room is its own pot with its own members, rules, skips and ledger. Admins start new rooms from Group, and the room name in the header switches between them (remembered in a cookie). Steps are one score per person, shared by every room they're in: a day locked in any room is frozen for everyone, and a correction recomputes every room that already locked that day. Only an admin of a room can correct steps for its members.
 
 ## Stack
 

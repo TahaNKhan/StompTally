@@ -2,13 +2,13 @@ import { Link, useFetcher, useLoaderData } from "react-router";
 import type { Route } from "./+types/history";
 import { money } from "../components/ui";
 import { PendingButton } from "../components/pending";
-import { db, formAction, memberOr, requireMember, sid } from "../lib/http.server";
+import { db, formAction, memberOr, requireMember, session } from "../lib/http.server";
 import { settleMonth, unsettleMonth } from "../lib/service";
 import { loadHistory } from "../lib/pages";
 import { formatMonth } from "../lib/dates";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const result = await loadHistory(db(), sid(request));
+  const result = await loadHistory(db(), session(request));
   memberOr(request, result.auth);
   return result.page!;
 }

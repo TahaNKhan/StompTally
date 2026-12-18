@@ -85,7 +85,17 @@ post admin /group -d intent=correct -d userId=$SAM_ID -d date=$TODAY -d steps=40
 if text admin / | grep -q "4,000"; then pass "admin correction shows on leaderboard"; else echo "✗ admin correction"; FAILS=$((FAILS+1)); fi
 if [ "$(curl -s -o /dev/null -w '%{http_code}' -b "$J/ali" $B/group)" = 302 ]; then pass "non-admin blocked from /group"; else echo "✗ non-admin blocked from /group"; FAILS=$((FAILS+1)); fi
 
-# 6. other pages
+# 6. rooms: separate pots, shared steps
+if [ "$(post ali /rooms -d intent=create -d name=Sneaky)" != 302 ] && ! page admin / | grep -q Sneaky; then pass "member can't create a room"; else echo "✗ member can't create a room"; FAILS=$((FAILS+1)); fi
+if [ "$(post admin /rooms -d intent=create -d name=Lunch)" = 302 ] && text admin /group | grep -q "Members · 1"; then pass "admin creates a room and lands in it"; else echo "✗ admin creates a room"; FAILS=$((FAILS+1)); fi
+post admin /group -d intent=invite -d "email=omar@example.com" >/dev/null
+I=$(link_for omar@example.com /invite/); curl -s -o /dev/null -b "$J/omar" -c "$J/omar" "$I"
+if text omar / | grep -q "Lunch ▾" && page omar / | grep -q "15,000"; then pass "invite lands in the new room with shared steps"; else echo "✗ invite lands in the new room"; FAILS=$((FAILS+1)); fi
+ROOM_ID=$(page admin / | grep -oE 'name="roomId" value="[0-9a-f-]{36}"' | head -1 | grep -oE '[0-9a-f-]{36}')
+if [ "$(post admin /rooms -d roomId=$ROOM_ID)" = 302 ] && text admin /group | grep -q "Members · 5"; then pass "switch back to the first room"; else echo "✗ switch back to the first room"; FAILS=$((FAILS+1)); fi
+if [ "$(post zaid /rooms -d roomId=$(page omar / | grep -oE 'name="roomId" value="[0-9a-f-]{36}"' | tail -1 | grep -oE '[0-9a-f-]{36}'))" != 302 ]; then pass "can't switch into a room you're not in"; else echo "✗ can't switch into a room you're not in"; FAILS=$((FAILS+1)); fi
+
+# 7. other pages
 if page admin /month | grep -q "Daily steps"; then pass "month view renders"; else echo "✗ month view renders"; FAILS=$((FAILS+1)); fi
 if page admin /history | grep -q "All-time pot"; then pass "ledger renders"; else echo "✗ ledger renders"; FAILS=$((FAILS+1)); fi
 if page ali /me | grep -q "How it works"; then pass "me renders"; else echo "✗ me renders"; FAILS=$((FAILS+1)); fi

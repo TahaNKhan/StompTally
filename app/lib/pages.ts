@@ -13,7 +13,10 @@ import { AppError, type Group, type User } from "./service";
 import { addDays, addMonths, gameEndInstant, isDate, localDate, lockInstant, monthOf } from "./dates";
 import { buildDay, buildMonth, inMonth, type ClaimRow, type EntryRow, type MemberRow, type PenaltyRow, type ResultRow, type SettlementRow } from "./views";
 
-export type Ctx = { user: User; group: Group; role: "admin" | "member"; joinedDate: string; avatarVersion: number | null };
+export type Room = { id: string; name: string };
+export type Ctx = { user: User; group: Group; role: "admin" | "member"; joinedDate: string; avatarVersion: number | null; rooms: Room[] };
+/** A session id, or a session id plus the room the user picked (the room cookie). */
+export type Session = string | null | undefined | { sid: string | null; room: string | null };
 type PageStmt = Stmt & { columns: string[] };
 type Q = (sql: string, columns: string[], ...extra: unknown[]) => PageStmt;
 
@@ -22,7 +25,7 @@ function jsonRows(sql: string, columns: string[]) {
   const fields = columns.flatMap((c) => [`'${c}'`, `r.${c}`]).join(", ");
   return `(SELECT json_group_array(json_object(${fields})) FROM (${sql}) r)`;
 }
-const CTX_COLUMNS = ["id", "email", "name", "role", "joined_date", "g_id", "g_name", "g_timezone", "g_threshold", "g_penalty", "g_skips", "g_start", "avatar_v"];
+const CTX_COLUMNS = ["id", "email", "name", "role", "joined_date", "g_id", "g_name", "g_timezone", "g_threshold", "g_penalty", "g_skips", "g_start", "avatar_v", "rooms"];
 const MEMBER_COLUMNS = ["id", "name", "email", "role", "joined_date", "left_date", "avatar_v"];
 const ENTRY_COLUMNS = ["user_id", "date", "steps", "updated_at", "raw_steps", "game_steps", "source"];
 const CLAIM_COLUMNS = ["user_id", "date", "status"];
@@ -36,21 +39,25 @@ export type ManualStepLog = { id: number; user_id: string; name: string; actor_n
 const MANUAL_LOG = `SELECT e.*,u.name,a.name AS actor_name FROM manual_step_entries e
   JOIN users u ON u.id=e.user_id JOIN users a ON a.id=e.actor_id`;
 
-// ?1 = sha256(session id), ?2 = now (ms). Extra params start at ?3.
+// ?1 = sha256(session id), ?2 = now (ms), ?3 = picked room id (or null: the earliest room). Extra params start at ?3
+// in page SQL and are shifted past the auth params by q().
 const AUTH_CTE = `WITH me AS (
   SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id
   WHERE s.id_hash = ?1 AND s.expires_at > ?2
 ), ctx AS (
   SELECT m.group_id AS gid, m.role, m.joined_date FROM memberships m
   WHERE m.user_id = (SELECT id FROM me) AND m.left_date IS NULL
-  ORDER BY m.joined_date LIMIT 1
+  ORDER BY m.group_id IS ?3 DESC, m.joined_date LIMIT 1
 ) `;
 const GID = "(SELECT gid FROM ctx)";
 
 const CTX_SELECT = `SELECT me.id, me.email, me.name, ctx.role, ctx.joined_date,
   g.id AS g_id, g.name AS g_name, g.timezone AS g_timezone, g.threshold_steps AS g_threshold,
   g.penalty_cents AS g_penalty, g.skips_per_month AS g_skips, g.start_date AS g_start,
-  (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = me.id) AS avatar_v
+  (SELECT a.updated_at FROM user_avatars a WHERE a.user_id = me.id) AS avatar_v,
+  (SELECT json_group_array(json_object('id', rg.id, 'name', rg.name)) FROM
+    (SELECT g2.id, g2.name FROM memberships m2 JOIN groups g2 ON g2.id = m2.group_id
+     WHERE m2.user_id = me.id AND m2.left_date IS NULL ORDER BY m2.joined_date, g2.created_at) rg) AS rooms
   FROM me LEFT JOIN ctx ON 1 LEFT JOIN groups g ON g.id = ctx.gid`;
 
 // avatar_v is the photo's updated_at (null = no photo). It versions the image URL for caching; bytes are never read here.
@@ -74,10 +81,11 @@ const SYNC_STATUS = `SELECT user_id, last_synced_at, consecutive_failures FROM s
 export type Authed = { user: User | null; ctx: Ctx | null; rows: any[][] };
 
 /** Auth and independently aggregated page datasets in ONE SQL statement and ONE network call. */
-export async function runAuthed(db: Db, sid: string | null | undefined, now: number, build: (q: Q) => PageStmt[] = () => []): Promise<Authed> {
+export async function runAuthed(db: Db, session: Session, now: number, build: (q: Q) => PageStmt[] = () => []): Promise<Authed> {
+  const { sid, room } = typeof session === "object" && session ? session : { sid: session, room: null };
   if (!sid) return { user: null, ctx: null, rows: [] };
   const hash = await sha256(sid);
-  const params: unknown[] = [hash, now];
+  const params: unknown[] = [hash, now, room];
   const q: Q = (sql, columns, ...extra) => {
     const offset = params.length - 2;
     params.push(...extra);
@@ -98,6 +106,7 @@ export async function runAuthed(db: Db, sid: string | null | undefined, now: num
         role: r.role,
         joinedDate: r.joined_date,
         avatarVersion: r.avatar_v ?? null,
+        rooms: typeof r.rooms === "string" ? JSON.parse(r.rooms) : (r.rooms ?? []),
         group: {
           id: r.g_id,
           name: r.g_name,
@@ -112,7 +121,7 @@ export async function runAuthed(db: Db, sid: string | null | undefined, now: num
   return { user, ctx, rows: res.slice(1) };
 }
 
-export const shellOf = (ctx: Ctx) => ({ user: ctx.user, groupName: ctx.group.name, isAdmin: ctx.role === "admin", myAvatar: ctx.avatarVersion });
+export const shellOf = (ctx: Ctx) => ({ user: ctx.user, groupId: ctx.group.id, groupName: ctx.group.name, isAdmin: ctx.role === "admin", myAvatar: ctx.avatarVersion, rooms: ctx.rooms });
 
 /** user id -> photo version, for members that have one. */
 export const avatarVersions = (members: { id: string; avatar_v?: number | null }[]) =>
@@ -122,13 +131,13 @@ const utcDate = (now: number) => new Date(now).toISOString().slice(0, 10);
 
 // ───────────────────────────── pages ─────────────────────────────
 
-export async function loadToday(db: Db, sid: string | null | undefined, now = Date.now()) {
+export async function loadToday(db: Db, session: Session, now = Date.now()) {
   // Local "today" is within [utc-1, utc+1]; local "yesterday" ≥ utc-2. Start at that month's 1st so
   // month totals and per-month skip counts are complete (nothing can be dated after today).
   const u = utcDate(now);
   const lo = `${monthOf(addDays(u, -2))}-01`;
   const hi = addDays(u, 2);
-  const a = await runAuthed(db, sid, now, (q) => [q(MEMBERS, MEMBER_COLUMNS), q(ENTRIES, ENTRY_COLUMNS, lo, hi), q(CLAIMS, CLAIM_COLUMNS, lo, hi), q(RESULTS, RESULT_COLUMNS, lo, hi), q(PENALTIES, PENALTY_COLUMNS, lo, hi), q(SYNC_STATUS, SYNC_COLUMNS)]);
+  const a = await runAuthed(db, session, now, (q) => [q(MEMBERS, MEMBER_COLUMNS), q(ENTRIES, ENTRY_COLUMNS, lo, hi), q(CLAIMS, CLAIM_COLUMNS, lo, hi), q(RESULTS, RESULT_COLUMNS, lo, hi), q(PENALTIES, PENALTY_COLUMNS, lo, hi), q(SYNC_STATUS, SYNC_COLUMNS)]);
   if (!a.ctx) return { auth: a, page: null };
   const [members, entries, claims, results, penalties, syncRows] = a.rows as [MemberRow[], EntryRow[], ClaimRow[], ResultRow[], PenaltyRow[], SyncRow[]];
   const { group, user } = a.ctx;
@@ -161,7 +170,7 @@ export async function loadToday(db: Db, sid: string | null | undefined, now = Da
   };
 }
 
-export async function loadMonth(db: Db, sid: string | null | undefined, ym: string | undefined, now = Date.now()) {
+export async function loadMonth(db: Db, session: Session, ym: string | undefined, now = Date.now()) {
   const explicit = ym && /^\d{4}-\d{2}$/.test(ym) ? ym : null;
   const u = utcDate(now);
   // Without an explicit month, the local month is month(utc-1) or month(utc+1) (usually the same).
@@ -169,7 +178,7 @@ export async function loadMonth(db: Db, sid: string | null | undefined, ym: stri
   const toMonth = addMonths(explicit ?? monthOf(addDays(u, 1)), 1); // exclusive
   const lo = `${fromMonth}-01`;
   const hi = `${toMonth}-01`;
-  const a = await runAuthed(db, sid, now, (q) => [
+  const a = await runAuthed(db, session, now, (q) => [
     q(MEMBERS, MEMBER_COLUMNS),
     q(RESULTS, RESULT_COLUMNS, lo, hi),
     q(PENALTIES, PENALTY_COLUMNS, lo, hi),
@@ -187,8 +196,8 @@ export async function loadMonth(db: Db, sid: string | null | undefined, ym: stri
   return { auth: a, page: { shell: shellOf(a.ctx), ...mv, avatars: avatarVersions(members), today, current: monthOf(today), startMonth: monthOf(group.start_date) } };
 }
 
-export async function loadHistory(db: Db, sid: string | null | undefined, now = Date.now()) {
-  const a = await runAuthed(db, sid, now, (q) => [
+export async function loadHistory(db: Db, session: Session, now = Date.now()) {
+  const a = await runAuthed(db, session, now, (q) => [
     q(`SELECT p.month, p.cents, p.losses, s.note, s.settled_at FROM
          (SELECT substr(date, 1, 7) AS month, SUM(cents) AS cents, COUNT(*) AS losses FROM penalties WHERE group_id = ${GID} GROUP BY month) p
        LEFT JOIN settlements s ON s.group_id = ${GID} AND s.month = p.month ORDER BY p.month DESC`, HISTORY_COLUMNS),
@@ -201,9 +210,9 @@ export async function loadHistory(db: Db, sid: string | null | undefined, now = 
   };
 }
 
-export async function loadMe(db: Db, sid: string | null | undefined, now = Date.now()) {
+export async function loadMe(db: Db, session: Session, now = Date.now()) {
   const u = utcDate(now), lo = addDays(u, -2), hi = addDays(u, 2);
-  const a = await runAuthed(db, sid, now, q => [q(
+  const a = await runAuthed(db, session, now, q => [q(
     "SELECT stompers_uid,username,last_attempt_at,last_synced_at,last_error FROM stompers_accounts WHERE user_id=(SELECT id FROM me)",
     ["stompers_uid", "username", "last_attempt_at", "last_synced_at", "last_error"],
   ), q(`SELECT user_id,date,steps,updated_at FROM step_entries WHERE user_id=(SELECT id FROM me) AND date>=?3 AND date<?4`,
@@ -227,8 +236,8 @@ export async function loadMe(db: Db, sid: string | null | undefined, now = Date.
   };
 }
 
-export async function loadGroupAdmin(db: Db, sid: string | null | undefined, now = Date.now()) {
-  const a = await runAuthed(db, sid, now, (q) => [
+export async function loadGroupAdmin(db: Db, session: Session, now = Date.now()) {
+  const a = await runAuthed(db, session, now, (q) => [
     q(MEMBERS, MEMBER_COLUMNS),
     // ?2 (now) is already bound by the auth CTE.
     q(`SELECT id, email, expires_at, created_at FROM invites
@@ -261,10 +270,10 @@ export type DayFacts = { finalized: boolean; monthClaims: { date: string; status
  * Auth + everything the Today-page writes need to validate `date`, in one round trip:
  * whether that day is final, and the caller's skip claims in that month.
  */
-export async function loadActionCtx(db: Db, sid: string | null | undefined, date: string | null, now = Date.now()) {
+export async function loadActionCtx(db: Db, session: Session, date: string | null, now = Date.now()) {
   const ok = date !== null && isDate(date);
   const m = ok ? monthOf(date!) : null;
-  const a = await runAuthed(db, sid, now, (q) =>
+  const a = await runAuthed(db, session, now, (q) =>
     ok
       ? [
           q(`SELECT 1 AS f FROM day_results WHERE group_id = ${GID} AND date = ?3`, ["f"], date),

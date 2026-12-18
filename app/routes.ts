@@ -8,6 +8,7 @@ export default [
   route("invite/:token", "routes/invite.tsx"),
   route("no-group", "routes/no-group.tsx"),
   route("avatar/:userId", "routes/avatar.tsx"),
+  route("rooms", "routes/rooms.tsx"),
   layout("routes/_app.tsx", [
     index("routes/today.tsx"),
     route("month/:ym?", "routes/month.tsx"),

@@ -1,12 +1,12 @@
 import { Link, useLoaderData } from "react-router";
 import type { Route } from "./+types/month";
 import { Avatar, fmtSteps, money } from "../components/ui";
-import { db, memberOr, sid } from "../lib/http.server";
+import { db, memberOr, session } from "../lib/http.server";
 import { loadMonth } from "../lib/pages";
 import { addMonths, formatMonth } from "../lib/dates";
 
 export async function loader({ request, params }: Route.LoaderArgs) {
-  const result = await loadMonth(db(), sid(request), params.ym);
+  const result = await loadMonth(db(), session(request), params.ym);
   memberOr(request, result.auth);
   return result.page!;
 }
